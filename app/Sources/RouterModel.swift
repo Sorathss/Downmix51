@@ -23,10 +23,10 @@ final class RouterModel: ObservableObject {
     @Published private(set) var virtualPresent = false
     @Published private(set) var isRunning = false
     @Published private(set) var status = ""
-    @Published private(set) var levelL: Double = -100   // dBFS, post-gain, pre-clamp
-    @Published private(set) var levelR: Double = -100
-    @Published private(set) var clipping = false
     @Published private(set) var micDenied = false
+    /// Level meters live in their own object so their 20 Hz updates redraw only the meter
+    /// views, not everything that observes the model (the menu-bar icon included).
+    let meters = Meters()
 
     @Published var selectedUID: String {
         didSet {
@@ -118,7 +118,6 @@ final class RouterModel: ObservableObject {
             reason: "Routing audio from the Downmix51 device")
 
         installSystemListeners()
-        startMeterTimer()
         startHeartbeat()
         status = enabled ? "Starting…" : "Off"
 
@@ -382,7 +381,19 @@ final class RouterModel: ObservableObject {
         rateListeners.removeAll()
     }
 
-    private func startMeterTimer() {
+    /// The meter timer runs only while the window is on screen. Nobody sees the meters
+    /// otherwise, so updating them would just burn CPU.
+    func setMetersVisible(_ visible: Bool) {
+        guard visible != (meterTimer != nil) else { return }
+        meterTimer?.invalidate()
+        meterTimer = nil
+        guard visible, !didShutdown else { return }
+        let rt = engine.rt
+        rt.pointee.peakL = 0
+        rt.pointee.peakR = 0
+        lastClipCount = rt.pointee.clipCount
+        clipHoldUntil = .distantPast
+        meters.reset()
         let timer = Timer(timeInterval: 1.0 / 20.0, repeats: true) { [weak self] _ in self?.updateMeters() }
         RunLoop.main.add(timer, forMode: .common)
         meterTimer = timer
@@ -396,9 +407,9 @@ final class RouterModel: ObservableObject {
 
         func db(_ x: Float) -> Double { x > 0.00001 ? 20 * log10(Double(x)) : -100 }
         // Instant attack, ~30 dB/s release.
-        let newL = max(db(pl), levelL - 1.5), newR = max(db(pr), levelR - 1.5)
-        if abs(newL - levelL) > 0.1 { levelL = newL }
-        if abs(newR - levelR) > 0.1 { levelR = newR }
+        let newL = max(db(pl), meters.levelL - 1.5), newR = max(db(pr), meters.levelR - 1.5)
+        if abs(newL - meters.levelL) > 0.1 { meters.levelL = newL }
+        if abs(newR - meters.levelR) > 0.1 { meters.levelR = newR }
 
         let count = rt.pointee.clipCount
         if count != lastClipCount {
@@ -406,6 +417,19 @@ final class RouterModel: ObservableObject {
             clipHoldUntil = Date().addingTimeInterval(1.5)
         }
         let clip = Date() < clipHoldUntil
-        if clip != clipping { clipping = clip }
+        if clip != meters.clipping { meters.clipping = clip }
+    }
+}
+
+/// Peak meters (dBFS, after gain, before the clamp) and the CLIP indicator.
+final class Meters: ObservableObject {
+    @Published var levelL: Double = -100
+    @Published var levelR: Double = -100
+    @Published var clipping = false
+
+    func reset() {
+        levelL = -100
+        levelR = -100
+        clipping = false
     }
 }

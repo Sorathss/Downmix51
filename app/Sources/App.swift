@@ -3,16 +3,28 @@ import SwiftUI
 @main
 struct Downmix51App: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var model = RouterModel.shared
+    // Deliberately not observed here: any change the App body sees makes AppKit redraw the
+    // menu-bar icon on every display, which is expensive. The icon watches isRunning only.
+    private let model = RouterModel.shared
 
     var body: some Scene {
         MenuBarExtra {
             ContentView()
                 .environmentObject(model)
         } label: {
-            Image(systemName: model.isRunning ? "hifispeaker.2.fill" : "hifispeaker.2")
+            MenuBarIcon()
         }
         .menuBarExtraStyle(.window)
+    }
+}
+
+/// The status-bar icon. Re-renders only when routing turns on or off.
+struct MenuBarIcon: View {
+    @State private var running = RouterModel.shared.isRunning
+
+    var body: some View {
+        Image(systemName: running ? "hifispeaker.2.fill" : "hifispeaker.2")
+            .onReceive(RouterModel.shared.$isRunning.removeDuplicates()) { running = $0 }
     }
 }
 
@@ -53,6 +65,8 @@ struct ContentView: View {
         }
         .padding(16)
         .frame(width: 340)
+        .background(WindowVisibilityReader { model.setMetersVisible($0) })
+        .onDisappear { model.setMetersVisible(false) }
     }
 
     private var header: some View {
@@ -144,24 +158,7 @@ struct ContentView: View {
     }
 
     private var meters: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            LevelBar(label: "L", db: model.levelL)
-            LevelBar(label: "R", db: model.levelR)
-            HStack {
-                Text("L = 1+3+4+5   R = 2+3+4+6")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text("CLIP")
-                    .font(.caption.bold())
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1)
-                    .background(RoundedRectangle(cornerRadius: 3)
-                        .fill(model.clipping ? Color.red : Color.gray.opacity(0.2)))
-                    .foregroundStyle(model.clipping ? Color.white : Color.secondary)
-                    .help("Lights when the mix exceeds 0 dBFS. Lower the volume until it stays off.")
-            }
-        }
+        MetersView(meters: model.meters)
     }
 
     private var footer: some View {
@@ -187,6 +184,73 @@ struct ContentView: View {
                     .help("Stops routing, restores the system output and removes the Downmix51 device")
             }
             .controlSize(.small)
+        }
+    }
+}
+
+/// L/R meters and the CLIP light. Observes only `Meters`, so the 20 Hz updates
+/// redraw just this view.
+struct MetersView: View {
+    @ObservedObject var meters: Meters
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            LevelBar(label: "L", db: meters.levelL)
+            LevelBar(label: "R", db: meters.levelR)
+            HStack {
+                Text("L = 1+3+4+5   R = 2+3+4+6")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("CLIP")
+                    .font(.caption.bold())
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(RoundedRectangle(cornerRadius: 3)
+                        .fill(meters.clipping ? Color.red : Color.gray.opacity(0.2)))
+                    .foregroundStyle(meters.clipping ? Color.white : Color.secondary)
+                    .help("Lights when the mix exceeds 0 dBFS. Lower the volume until it stays off.")
+            }
+        }
+    }
+}
+
+/// Reports whether the hosting window is on screen. The menu-bar panel is hidden rather
+/// than closed, so this follows the window's occlusion state instead of relying on
+/// onAppear/onDisappear.
+struct WindowVisibilityReader: NSViewRepresentable {
+    let onChange: (Bool) -> Void
+
+    func makeNSView(context: Context) -> Tracker { Tracker(onChange: onChange) }
+    func updateNSView(_ nsView: Tracker, context: Context) {}
+
+    final class Tracker: NSView {
+        private let onChange: (Bool) -> Void
+        private var token: NSObjectProtocol?
+
+        init(onChange: @escaping (Bool) -> Void) {
+            self.onChange = onChange
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { fatalError("not used") }
+
+        deinit {
+            if let token { NotificationCenter.default.removeObserver(token) }
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let token { NotificationCenter.default.removeObserver(token) }
+            token = nil
+            guard let window else { onChange(false); return }
+            token = NotificationCenter.default.addObserver(
+                forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
+            ) { [weak self] note in
+                guard let self, let w = note.object as? NSWindow else { return }
+                self.onChange(w.occlusionState.contains(.visible))
+            }
+            onChange(window.occlusionState.contains(.visible))
         }
     }
 }
