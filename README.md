@@ -15,24 +15,11 @@ any app ──5.1──▶ "Downmix51" device (virtual, 6ch) ──▶ Downmix51
 
 ## Download
 
-A ready-to-run build is committed in this repo, in **[`build/Downmix51.app`](https://github.com/Sorathss/Downmix51/tree/main/build/Downmix51.app)**. It needs an Apple Silicon Mac with macOS 13 or later. The audio driver is inside the app, which installs it on first launch.
+**[Download the latest Downmix51 DMG](https://github.com/Sorathss/Downmix51/releases/latest)** from GitHub Releases. Open the DMG and drag **Downmix51** to **Applications**.
 
-GitHub can't download a single folder, so get the app in one of these two ways:
-
-- **ZIP:** download **[Downmix51-main.zip](https://github.com/Sorathss/Downmix51/archive/refs/heads/main.zip)**, unzip it, and move `Downmix51-main/build/Downmix51.app` to **Applications**.
-- **git:**
-
-  ```bash
-  git clone https://github.com/Sorathss/Downmix51.git && cp -R Downmix51/build/Downmix51.app /Applications/
-  ```
-
-The build is ad-hoc signed and not notarized. macOS blocks a copy downloaded as a ZIP the first time you open it. A copy made with `git clone` isn't blocked. To allow a ZIP copy, open it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**. You can also run:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/Downmix51.app
-```
-
-On an Intel Mac, build from source with `APP_ARCH=x86_64 ./build.sh` (see below).
+- It runs on Apple Silicon and Intel Macs with macOS 13 or later.
+- It's signed with a Developer ID and notarized by Apple, so it opens without Gatekeeper warnings.
+- The audio driver is inside the app, which installs it on first launch.
 
 ## How the app behaves
 
@@ -58,11 +45,12 @@ Downmix51 carries its driver inside the app bundle (`Contents/Resources/Downmix5
 | `app/Sources/` | The SwiftUI menu-bar app (macOS 13+): driver install, device lifecycle, routing engine, UI |
 | `tests/e2e.swift` | End-to-end test tool, see below |
 | `build.sh` | Builds `build/Downmix51.app` with the driver embedded |
+| `release.sh` | Builds a signed, notarized DMG for distribution, see [Releasing](#releasing) |
 | `uninstall.sh` | Removes the app and driver by hand. The app's own **More → Remove Driver and Quit…** does the same thing. |
 
 ## Build and run
 
-You need only the Xcode Command Line Tools, not full Xcode.
+You need only the Xcode Command Line Tools, not full Xcode. `build.sh` builds a universal app (Apple Silicon + Intel) with the hardened runtime, ad-hoc signed for your own Mac. `APP_ARCH=arm64 ./build.sh` builds a single architecture, which is faster.
 
 ```bash
 ./build.sh
@@ -81,7 +69,7 @@ After that, click the speaker icon in the menu bar:
 
 When you rebuild, the app sees that its embedded driver is newer than the installed one and offers to update it.
 
-`build/` is committed on purpose, because it's the [download](#download). After changing the source, run `./build.sh` and commit `build/` along with your changes, so the download always matches the code.
+`build/` holds the most recent signed release build. A local `./build.sh` replaces it with an ad-hoc build, so don't commit `build/` after a local build. Commit it only after running `./release.sh`.
 
 ## How the routing works
 
@@ -109,10 +97,40 @@ Results on this Mac (macOS 27.2, 48 kHz):
 | Quit (SIGTERM): Downmix51 removed, previous system output restored | ✅ within 1 s |
 | Crash (SIGKILL): Downmix51 removed by the driver's watchdog | ✅ 11 s |
 
+## Releasing
+
+`release.sh` builds a Developer ID–signed, notarized and stapled DMG at `build/release/Downmix51-<version>.dmg`. The version comes from `CFBundleShortVersionString` in `app/Info.plist`.
+
+You need to do these once:
+
+1. Install full Xcode, because `notarytool` comes with it.
+2. Create a **Developer ID Application** certificate. In Xcode, go to **Settings → Accounts →** your team **→ Manage Certificates → + → Developer ID Application**.
+3. Create an app-specific password at [account.apple.com](https://account.apple.com), then save the notarization credentials in your keychain:
+
+   ```bash
+   xcrun notarytool store-credentials downmix51-notary --apple-id <your Apple ID> --team-id <your Team ID>
+   ```
+
+For each release:
+
+1. Raise `CFBundleShortVersionString` and `CFBundleVersion` in `app/Info.plist`.
+2. Run the release script. Notarization takes a few minutes:
+
+   ```bash
+   ./release.sh
+   ```
+
+3. Commit `build/`, tag the release, then publish the DMG on GitHub:
+
+   ```bash
+   gh release create v<version> build/release/Downmix51-<version>.dmg --title "Downmix51 <version>" --notes "…"
+   ```
+
 ## Notes
 
-- **Signing.** The app and driver are ad-hoc signed, which is fine on your own Mac. Each rebuild changes the signature, so macOS may ask for Microphone permission again. To give the app to other people, sign it with a Developer ID and notarize it.
-- **Intel Macs.** The driver is built universal. The app is built for the Mac you build on; use `APP_ARCH=x86_64 ./build.sh` to cross-build it.
+- **Signing.** Release builds are signed with a Developer ID and notarized. Local `./build.sh` builds are ad-hoc signed, which is fine on your own Mac. Every rebuild changes the driver's signature, so the app asks for your admin password to update the driver, and macOS may ask for Microphone permission again.
+- **Hardened runtime.** The app has a single entitlement, `com.apple.security.device.audio-input` (see `app/Downmix51.entitlements`). Without it, macOS silently denies access to the virtual device.
+- **No Mac App Store.** App Store apps must be sandboxed and can't install a system audio driver, and the BlackHole-based driver is GPL-licensed.
 - **Volume keys.** When Downmix51 is the system output, the volume keys control Downmix51's own volume, which is applied before the mix. The app's slider is applied after it.
 
 ## License

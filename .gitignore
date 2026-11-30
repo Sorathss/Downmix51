@@ -9,3 +9,7 @@ build/Downmix51Test.app/
 *.swp
 .vscode/
 .idea/
+
+# release DMGs go to GitHub Releases, not git
+build/release/
+build/obj/
